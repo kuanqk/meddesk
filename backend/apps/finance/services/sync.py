@@ -10,6 +10,8 @@ from apps.staff.services.payroll_calc import calculate_doctor_salary
 
 from ..models import DoctorRevenue, MacDentSync, PayrollCalculation
 from .macdent import MacDentClient
+from .occupancy import sync_room_appointments
+from .patients import sync_patient_visits
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +39,8 @@ class FinanceSyncService:
                 date_to.isoformat(),
             )
             saved = self._save_revenues(payments)
+            sync_patient_visits(date_from, date_to)
+            sync_room_appointments(date_from, date_to)
 
             log.status = "success"
             log.records_saved = saved
@@ -60,15 +64,23 @@ class FinanceSyncService:
         """
         from datetime import datetime
 
+        # macdent_id → StaffMember, including alias IDs (old/duplicate MacDent
+        # accounts for the same person — see StaffMember.macdent_id_aliases).
+        staff_by_macdent_id: dict[str, StaffMember] = {}
+        for staff in StaffMember.objects.all():
+            if staff.macdent_id:
+                staff_by_macdent_id[str(staff.macdent_id)] = staff
+            for alias in staff.macdent_id_aliases or []:
+                staff_by_macdent_id[str(alias)] = staff
+
         # ── Pass 1: агрегируем платежи по ключу (staff, дата) ────────────────
         groups: dict[tuple[int, date], dict] = {}
         for p in payments:
             doctor_id = p.get("doctor")  # field is "doctor", not "doctor_id"
             if not doctor_id:
                 continue
-            try:
-                staff = StaffMember.objects.get(macdent_id=str(doctor_id))
-            except StaffMember.DoesNotExist:
+            staff = staff_by_macdent_id.get(str(doctor_id))
+            if staff is None:
                 logger.warning("MacDent doctor_id=%s not matched to any StaffMember", doctor_id)
                 continue
 

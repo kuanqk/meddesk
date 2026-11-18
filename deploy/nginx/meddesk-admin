@@ -1,0 +1,19 @@
+# Django admin, localhost only. Open from the Mac with:
+#   ssh -N -L 8000:127.0.0.1:8001 hoster   ->  http://localhost:8000/admin/
+server {
+    listen 127.0.0.1:8001;
+    client_max_body_size 25M;
+
+    location /static/ {
+        alias /opt/meddesk/backend/staticfiles/;
+    }
+
+    location / {
+        proxy_pass http://unix:/run/meddesk/gunicorn.sock;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 120s;
+    }
+}

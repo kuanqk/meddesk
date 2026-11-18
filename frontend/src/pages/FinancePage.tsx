@@ -5,8 +5,11 @@ import { useAuth } from "../context/AuthContext";
 import DailyInputTab from "../components/finance/DailyInputTab";
 import PayrollTab from "../components/finance/PayrollTab";
 import DoctorsTab from "../components/finance/DoctorsTab";
+import AnalyticsTab from "../components/finance/AnalyticsTab";
+import PatientsTab from "../components/finance/PatientsTab";
+import OccupancyTab from "../components/finance/OccupancyTab";
 
-type FinanceTab = "overview" | "input" | "payroll" | "doctors";
+type FinanceTab = "overview" | "input" | "payroll" | "doctors" | "analytics" | "patients" | "occupancy";
 
 // ── design tokens (same as ClinicScheduler) ───────────────────────────────────
 const C = {
@@ -334,6 +337,9 @@ export default function FinancePage({ onBack }: { onBack: () => void }) {
           { id: "input",    label: "📝 Ввод дня" },
           { id: "payroll",  label: "💰 ФОТ" },
           { id: "doctors",  label: "🩺 Врачи" },
+          { id: "analytics", label: "📈 Аналитика" },
+          { id: "patients", label: "🧑‍🤝‍🧑 Пациенты" },
+          { id: "occupancy", label: "🪑 Кресла" },
         ] as { id: FinanceTab; label: string }[]).map(t => (
           <button
             key={t.id}
@@ -365,6 +371,21 @@ export default function FinancePage({ onBack }: { onBack: () => void }) {
         {/* ── DOCTORS TAB ── */}
         {activeTab === "doctors" && (
           <DoctorsTab />
+        )}
+
+        {/* ── ANALYTICS TAB ── */}
+        {activeTab === "analytics" && (
+          <AnalyticsTab />
+        )}
+
+        {/* ── PATIENTS TAB ── */}
+        {activeTab === "patients" && (
+          <PatientsTab />
+        )}
+
+        {/* ── OCCUPANCY TAB ── */}
+        {activeTab === "occupancy" && (
+          <OccupancyTab />
         )}
 
         {activeTab === "overview" && (

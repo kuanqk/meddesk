@@ -85,6 +85,47 @@ export interface DoctorRevenueStats {
   kpi_threshold: string;
 }
 
+export interface ExpenseMonthlyRow {
+  month: string; // "YYYY-MM"
+  category: string;
+  amount: string;
+}
+
+export interface DoctorRevenueMonthlyRow {
+  month: string; // "YYYY-MM"
+  doctor_id: number;
+  doctor_name: string;
+  role: "doctor" | "anesthesiologist";
+  revenue: string;
+  patients: number;
+  days_worked: number;
+}
+
+export interface PatientsMonthlyRow {
+  month: string; // "YYYY-MM"
+  total_patients: number;
+  new_patients: number;
+  repeat_patients: number;
+  consultations: number;
+  consultation_to_sevoran: number;
+  repeat_paid_patients: number;
+  repeat_paid_amount: string;
+}
+
+export interface RoomOccupancyMonthlyRow {
+  month: string; // "YYYY-MM"
+  cabinet: string;
+  appointments: number;
+  minutes: number;
+}
+
+export interface RoomOccupancyDailyRow {
+  date: string; // "YYYY-MM-DD"
+  cabinet: string;
+  appointments: number;
+  minutes: number;
+}
+
 export interface PayrollCalculation {
   id: number;
   staff_member_id: number;

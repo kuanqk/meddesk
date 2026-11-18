@@ -1,0 +1,30 @@
+# Access by bare IP: the same app, no admin.
+server {
+    listen 80;
+    server_name 91.243.71.139;
+    client_max_body_size 25M;
+
+    location /admin/ {
+        return 404;
+    }
+
+    root /var/www/meddesk/dist;
+
+    location /api/ {
+        proxy_pass http://unix:/run/meddesk/gunicorn.sock;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 120s;
+    }
+
+    location /static/ {
+        alias /opt/meddesk/backend/staticfiles/;
+        expires 7d;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}

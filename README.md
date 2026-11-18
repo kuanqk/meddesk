@@ -26,31 +26,26 @@ npm run dev
 Frontend: http://localhost:5173  
 API: http://localhost:8000/api/v1/
 
-## Docker (production)
+## Production (без Docker)
+
+С 18.11.2026 прод (https://desk.danadent.kz) работает на systemd + nginx + Postgres 16,
+без Docker. Устройство, команды и откат – [deploy/README.md](deploy/README.md).
+
+```bash
+# обновление на сервере: pull, зависимости, migrate, статика, фронт, рестарт
+/opt/meddesk/update.sh
+```
+
+## Docker (локальная разработка)
 
 ```bash
 cp .env.example .env
-# отредактируйте .env — SECRET_KEY, домен, пароли
-
 docker compose up -d --build
 docker compose exec backend python manage.py migrate
 docker compose exec backend python manage.py createsuperuser
-docker compose exec backend python manage.py collectstatic --noinput
 ```
 
-Приложение будет доступно на порту 8090 (или на порту из `docker-compose.yml`).
-
-Данные планировщика хранятся в PostgreSQL (volume `postgres_data`) через `PUT /api/v1/scheduler/state/`.
-
-**Безопасное обновление на сервере** (данные не удаляются):
-
-```bash
-git pull
-docker compose up -d --build
-docker compose exec backend python manage.py migrate
-```
-
-Не используйте `docker compose down -v` — флаг `-v` удалит базу данных.
+Не используйте `docker compose down -v` – флаг `-v` удалит базу данных.
 
 ## Авторизация
 
@@ -65,7 +60,8 @@ docker compose exec backend python manage.py migrate
 Суперпользователь Django видит все вкладки. Для обычных пользователей создайте **Clinic** и **Clinic membership** в `/admin/` с нужной ролью.
 
 ```bash
-docker compose exec backend python manage.py createsuperuser
+meddesk-manage createsuperuser                              # прод (на сервере)
+docker compose exec backend python manage.py createsuperuser  # локально
 ```
 
 ## API

@@ -5,9 +5,14 @@ import type {
   DailyReportSavePayload,
   DailySummary,
   ExpenseCategory,
+  DoctorRevenueMonthlyRow,
   DoctorRevenueStats,
+  ExpenseMonthlyRow,
   MonthlySummary,
+  PatientsMonthlyRow,
   PayrollCalculation,
+  RoomOccupancyDailyRow,
+  RoomOccupancyMonthlyRow,
 } from "../types/finance";
 
 export async function fetchSummary(from: string, to: string): Promise<MonthlySummary[]> {
@@ -90,6 +95,46 @@ export async function downloadDoctorsRevenueXlsx(from: string, to: string): Prom
 export async function fetchDoctorsRevenue(from: string, to: string): Promise<DoctorRevenueStats[]> {
   const { data } = await api.get<DoctorRevenueStats[]>("/finance/doctors-revenue/", {
     params: { from, to },
+  });
+  return data;
+}
+
+/** Помесячная выручка по врачам за период (from/to пустые → вся история). */
+export async function fetchDoctorsRevenueMonthly(from: string, to: string): Promise<DoctorRevenueMonthlyRow[]> {
+  const { data } = await api.get<DoctorRevenueMonthlyRow[]>("/finance/doctors-revenue/monthly/", {
+    params: { from, to },
+  });
+  return data;
+}
+
+/** Расходы по категориям, с разбивкой по месяцам (from/to — "YYYY-MM"). */
+export async function fetchExpensesMonthly(from: string, to: string): Promise<ExpenseMonthlyRow[]> {
+  const { data } = await api.get<ExpenseMonthlyRow[]>("/finance/expenses/monthly/", {
+    params: { from, to },
+  });
+  return data;
+}
+
+/** Помесячная аналитика по пациентам (from/to пустые → вся история). */
+export async function fetchPatientsMonthly(from: string, to: string): Promise<PatientsMonthlyRow[]> {
+  const { data } = await api.get<PatientsMonthlyRow[]>("/finance/patients/monthly/", {
+    params: { from, to },
+  });
+  return data;
+}
+
+/** Помесячная загруженность кабинетов/кресел (from/to пустые → вся история). */
+export async function fetchRoomOccupancyMonthly(from: string, to: string): Promise<RoomOccupancyMonthlyRow[]> {
+  const { data } = await api.get<RoomOccupancyMonthlyRow[]>("/finance/room-occupancy/monthly/", {
+    params: { from, to },
+  });
+  return data;
+}
+
+/** Дневная загруженность кабинетов/кресел за один месяц (drill-down с графика). */
+export async function fetchRoomOccupancyDaily(month: string): Promise<RoomOccupancyDailyRow[]> {
+  const { data } = await api.get<RoomOccupancyDailyRow[]>("/finance/room-occupancy/daily/", {
+    params: { month },
   });
   return data;
 }

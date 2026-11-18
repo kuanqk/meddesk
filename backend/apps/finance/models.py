@@ -143,6 +143,72 @@ class PayrollCalculation(models.Model):
         return 0
 
 
+class PatientVisit(models.Model):
+    """Один платёж MacDent, привязанный к пациенту — сырьё для аналитики
+    по пациентам (новые/повторные, консультация → севоран)."""
+
+    macdent_payment_id = models.BigIntegerField("ID платежа MacDent", unique=True)
+    macdent_patient_id = models.BigIntegerField("ID пациента MacDent", db_index=True)
+    doctor = models.ForeignKey(
+        StaffMember,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="patient_visits",
+        verbose_name="Врач",
+    )
+    date = models.DateField("Дата", db_index=True)
+    amount = models.DecimalField("Оплачено", max_digits=14, decimal_places=2, default=0)
+    debt = models.DecimalField("Долг", max_digits=14, decimal_places=2, default=0)
+    services = models.JSONField("Услуги", default=list)
+    is_consultation = models.BooleanField("Была консультация", default=False, db_index=True)
+    is_sevoran = models.BooleanField("Был севоран/наркоз", default=False, db_index=True)
+
+    class Meta:
+        verbose_name = "Визит пациента"
+        verbose_name_plural = "Визиты пациентов"
+        ordering = ["-date"]
+        indexes = [
+            models.Index(fields=["macdent_patient_id", "date"]),
+        ]
+
+    def __str__(self):
+        return f"Пациент {self.macdent_patient_id} — {self.date}"
+
+
+class RoomAppointment(models.Model):
+    """Одна запись на приём из MacDent (zapis/find) — бронирование кабинета
+    (кресла) на интервал времени. Источник данных для аналитики загруженности
+    кресел (см. finance/services/occupancy.py)."""
+
+    macdent_id = models.BigIntegerField("ID записи MacDent", unique=True)
+    cabinet = models.CharField("Кабинет", max_length=50, db_index=True)
+    doctor = models.ForeignKey(
+        StaffMember,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="room_appointments",
+        verbose_name="Врач",
+    )
+    date = models.DateField("Дата", db_index=True)
+    start_time = models.TimeField("Начало")
+    end_time = models.TimeField("Окончание")
+    duration_minutes = models.IntegerField("Длительность, мин", default=0)
+    status = models.IntegerField("Статус MacDent", default=0)
+
+    class Meta:
+        verbose_name = "Запись (загруженность кресла)"
+        verbose_name_plural = "Записи (загруженность кресел)"
+        ordering = ["-date", "start_time"]
+        indexes = [
+            models.Index(fields=["cabinet", "date"]),
+        ]
+
+    def __str__(self):
+        return f"Каб. {self.cabinet} — {self.date} {self.start_time}"
+
+
 class TransactionCategory(models.Model):
     """Справочник категорий расходов."""
 

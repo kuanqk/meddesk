@@ -1,0 +1,7 @@
+#!/bin/bash
+# Run Django manage.py for meddesk with the same env/user as the web service.
+exec systemd-run --quiet --wait --pipe --collect \
+  -p User=meddesk -p WorkingDirectory=/opt/meddesk/backend \
+  -p EnvironmentFile=/etc/meddesk/meddesk.env \
+  -p Environment="PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 TZ=Asia/Almaty" \
+  /opt/meddesk/backend/.venv/bin/python manage.py "$@"

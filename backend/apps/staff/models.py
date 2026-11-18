@@ -28,6 +28,17 @@ class StaffMember(models.Model):
         unique=True,
         help_text="ID врача в системе MacDent (из doctor/find)",
     )
+    macdent_id_aliases = models.JSONField(
+        "Доп. ID в MacDent",
+        default=list,
+        blank=True,
+        help_text=(
+            "Дополнительные/старые ID этого сотрудника в MacDent — например, "
+            "когда учётка менялась или платежи исторически шли под другим ID "
+            "(частый случай для анестезиолога). Синк выручки матчит платёж "
+            "по macdent_id ИЛИ по любому ID из этого списка."
+        ),
+    )
     kpi_threshold = models.DecimalField(
         "KPI порог",
         max_digits=12,

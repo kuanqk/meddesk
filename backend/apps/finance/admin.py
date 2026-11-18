@@ -6,7 +6,9 @@ from .models import (
     DailyTransaction,
     DoctorRevenue,
     MacDentSync,
+    PatientVisit,
     PayrollCalculation,
+    RoomAppointment,
     TransactionCategory,
 )
 
@@ -35,6 +37,25 @@ class PayrollCalculationAdmin(admin.ModelAdmin):
     list_filter = ("is_confirmed", "period")
     readonly_fields = ("confirmed_at",)
     search_fields = ("staff_member__name",)
+
+
+@admin.register(PatientVisit)
+class PatientVisitAdmin(admin.ModelAdmin):
+    list_display = (
+        "macdent_patient_id", "date", "doctor", "amount", "debt",
+        "is_consultation", "is_sevoran",
+    )
+    list_filter = ("is_consultation", "is_sevoran", "doctor")
+    date_hierarchy = "date"
+    search_fields = ("macdent_patient_id", "macdent_payment_id")
+
+
+@admin.register(RoomAppointment)
+class RoomAppointmentAdmin(admin.ModelAdmin):
+    list_display = ("cabinet", "date", "start_time", "end_time", "duration_minutes", "doctor", "status")
+    list_filter = ("cabinet", "doctor")
+    date_hierarchy = "date"
+    search_fields = ("macdent_id",)
 
 
 @admin.register(TransactionCategory)

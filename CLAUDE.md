@@ -14,12 +14,13 @@
 |---|---|---|
 | Backend | Python + Django | 5.x |
 | API | Django REST Framework | 3.15+ |
-| База данных | PostgreSQL | 15+ |
+| База данных | PostgreSQL | 16 (прод, с 18.11.2026) |
 | Frontend | React + Vite | React 18, Vite 5 |
 | Стили | Tailwind CSS | 3.x |
 | Авторизация | Django allauth + DRF JWT | — |
-| Деплой | gunicorn + nginx | — |
-| Контейнеры | Docker + docker-compose | — |
+| Деплой | systemd (gunicorn) + системный nginx, без Docker – `deploy/README.md`, `update.sh` | с 18.11.2026 |
+| Фоновые задачи | systemd-таймер `meddesk-sync` раз в час → `manage.py sync_macdent` (celery и Redis в проде не используются) | — |
+| Контейнеры | Docker + docker-compose – только локальная разработка | — |
 | Хостинг | VPS (существующий хостинг владельца) | — |
 
 ---
@@ -158,7 +159,9 @@ JWT_REFRESH_TOKEN_LIFETIME_DAYS=7
 
 ---
 
-## Docker (docker-compose.yml)
+## Docker (docker-compose.yml) – только локальная разработка
+
+Прод с 18.11.2026 работает без Docker, см. «Деплой на хостинг» ниже.
 
 ```yaml
 services:
@@ -196,29 +199,23 @@ services:
 
 ---
 
-## Деплой на хостинг — порядок действий
+## Деплой на хостинг – порядок действий
+
+Прод: hoster.kz (`ssh hoster`), `/opt/meddesk`, systemd-сервисы без Docker.
+Устройство сервера, команды и откат – `deploy/README.md`.
 
 ```bash
-# 1. Клонировать репозиторий на сервер
-git clone https://github.com/you/clinic.git
-cd clinic
+# Выкатить: закоммитить и запушить в main, затем на сервере
+/opt/meddesk/update.sh      # pull, зависимости, migrate, collectstatic, сборка фронта, рестарт
 
-# 2. Создать .env из примера
-cp .env.example .env
-nano .env   # заполнить реальные значения
-
-# 3. Собрать и поднять
-docker-compose up -d --build
-
-# 4. Применить миграции
-docker-compose exec backend python manage.py migrate
-
-# 5. Создать суперпользователя
-docker-compose exec backend python manage.py createsuperuser
-
-# 6. Собрать статику
-docker-compose exec backend python manage.py collectstatic --noinput
+# manage.py на проде – только через обёртку (окружение и пользователь сервиса)
+meddesk-manage createsuperuser
+meddesk-manage sync_macdent --from 2026-11-01 --to 2026-11-07
 ```
+
+- Код на сервере не правим руками: всё через git, иначе `update.sh` (`git pull --ff-only`) упадёт.
+- Новая зависимость – добавить в `backend/requirements.txt` **и** обновить `backend/requirements.lock.txt` (точные версии прода).
+- Новая модель – миграцию коммитить вместе с кодом: `update.sh` применит её сам.
 
 ---
 
@@ -258,15 +255,15 @@ docker-compose exec backend python manage.py collectstatic --noinput
 | Модели staff + schedule | ✅ Готовы |
 | REST API | ✅ Готов |
 | Подключить React к API | ✅ Готов |
-| Docker + nginx | ✅ Готов |
-| Деплой на хостинг (91.243.71.139:8090) | ✅ Работает |
+| Деплой без Docker (systemd + nginx, Postgres 16) | ✅ С 18.11.2026 |
+| Деплой на хостинг (desk.danadent.kz) | ✅ Работает |
 | Авторизация (JWT + роли) | ✅ Готов |
 | Настройки доступа к вкладкам (RoleTabAccess) | ✅ Готов |
 | Finance модуль (модели + API + Dashboard) | ✅ Готов |
 | Импорт исторических данных из Excel | ✅ Готов (470 дней, ~10k транзакций) |
 | Дневной ввод (DailyInputTab) + закрытие дня | ✅ Готов |
 | MacDent API клиент | ⚠️ Готов на тестовом токене; ждём боевой |
-| Celery + Redis (автосинхронизация) | 🔲 Не подключено |
+| Автосинхронизация MacDent (systemd-таймер, раз в час) | ✅ С 18.11.2026 (celery + Redis убраны) |
 | Расчёт ФОТ (PayrollCalculation UI) | 🔲 В работе |
 | Пациенты / CRM | 📋 Бэклог |
 | Аналитика по врачам / KPI прогресс | 📋 Бэклог |
@@ -342,8 +339,9 @@ JWT через `simple-jwt` + `RoleTabAccess` → каждая роль види
 
 ### Деплой
 
-Docker Compose на VPS `91.243.71.139:8090`: gunicorn + nginx + Postgres 15.
-Конфиги: `backend/config/settings/{base,local,production}.py`.
+С 18.11.2026 – без Docker на hoster.kz: `meddesk-web` (gunicorn) + системный
+nginx + Postgres 16 + таймер `meddesk-sync`. Подробно – `deploy/README.md`.
+Конфиги Django: `backend/config/settings/{base,local,production}.py`.
 
 ---
 
@@ -355,9 +353,10 @@ Docker Compose на VPS `91.243.71.139:8090`: gunicorn + nginx + Postgres 15.
 1. Получить боевой MACDENT_API_TOKEN от клиники → проверить sync_macdent
    на реальных данных, заполнить macdent_id для всех врачей.
 
-2. Подключить Celery + Redis в docker-compose:
-   - почасовая задача sync_macdent_today
-   - ежемесячная calculate_monthly_payroll
+2. Фоновые задачи – systemd-таймерами, не celery:
+   - почасовая синхронизация MacDent – ✅ `meddesk-sync.timer`
+   - ежемесячная calculate_monthly_payroll – добавить по образцу
+     `deploy/systemd/meddesk-sync.*` (OnCalendar=monthly)
 
 3. UI ФОТ:
    - PayrollTab в FinancePage

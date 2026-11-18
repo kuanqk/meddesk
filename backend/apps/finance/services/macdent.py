@@ -132,10 +132,49 @@ class MacDentClient:
     # ── Записи пациентов ───────────────────────────────────────────────────
 
     def get_appointments(self, date_from: str, date_to: str) -> list:
-        return self._post_all_pages("zapis", "find", {
-            "date_from": date_from,
-            "date_to": date_to,
-        }, result_key="zapisi")
+        """Записи на приём за период [date_from; date_to] (обе даты ISO YYYY-MM-DD).
+
+        ВНИМАНИЕ: zapis/find НЕ фильтрует по датам на сервере — как и
+        payment/find, при любых параметрах отдаёт всю историю (проверено
+        эмпирически: с датами и без них maxPage/count совпадают). Список
+        отсортирован по дате убывания, постранично — фильтруем на клиенте и
+        останавливаем пагинацию, как только страница уходит раньше date_from.
+        """
+        d_from = datetime.strptime(date_from, "%Y-%m-%d").date()
+        d_to = datetime.strptime(date_to, "%Y-%m-%d").date()
+
+        results: list = []
+        page = 1
+        while True:
+            data = self._post("zapis", "find", {"page": page})
+            if not data:
+                break
+            items = data.get("zapisi", data.get("data", []))
+            if not items:
+                break
+
+            page_min = None
+            for z in items:
+                try:
+                    d = datetime.strptime(z.get("date", ""), "%d.%m.%Y").date()
+                except ValueError:
+                    continue
+                page_min = d if page_min is None else min(page_min, d)
+                if d_from <= d <= d_to:
+                    results.append(z)
+
+            max_page = int(data.get("maxPage", 1) or 1)
+            if page_min is not None and page_min < d_from:
+                break
+            if page >= max_page:
+                break
+            page += 1
+
+        logger.info(
+            "MacDent get_appointments %s..%s: %d записей (просмотрено %d стр.)",
+            date_from, date_to, len(results), page,
+        )
+        return results
 
     # ── Врачи ──────────────────────────────────────────────────────────────
 

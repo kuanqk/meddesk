@@ -3,29 +3,44 @@ Import historical DailyReport data from quarterly .xlsx cash-book files.
 
 File layout (openpyxl values_only=True, 0-indexed rows/columns):
   rows[0]  — header text ("Остаток за …")
-  rows[1]  — opening balances: [1]=kaspi [2]=halyk [3]=cash [4]=usd
-             (4 columns side-by-side, NOT the same layout as transaction rows)
-  rows[2]  — account labels
+  rows[1]  — one of {opening-balance labels, opening-balance values}
+  rows[2]  — the other one (which row holds which flips between file eras —
+             detected per-sheet by counting strings in each row; see
+             `_parse_opening_balances`)
   rows[3]  — empty
   rows[4]  — column headers (skip)
-  rows[5…] — transaction rows (pos[0] is int) + summary + doctor section + balance section
+  rows[5]  — the 3 account-group labels, at the income-column position of
+             each group (pos[1], pos[4], pos[7]) — read dynamically, see
+             `_account_groups`, since the account at group 2 changed over
+             time (below)
+  rows[6…] — transaction rows (pos[0] is normally int, but a trailing
+             unnumbered row with a real amount + text comment is also
+             accepted — see `_is_totals_row`) + summary + doctor section +
+             balance section
 
-Transaction columns:
-  pos[1]  kaspi  income (>0) or expense (<0)
-  pos[2]  kaspi  expense (<0)
-  pos[3]  kaspi  comment
-  pos[4]  halyk  income
-  pos[5]  halyk  expense
-  pos[6]  halyk  comment
-  pos[7]  cash   income
-  pos[8]  cash   expense
-  pos[9]  cash   comment
+Transaction columns (group positions are fixed; the account each group
+represents is read from rows[5], see `_account_groups`):
+  pos[1]  group 1 income (>0) or expense (<0)
+  pos[2]  group 1 expense (<0)
+  pos[3]  group 1 comment
+  pos[4]  group 2 income
+  pos[5]  group 2 expense
+  pos[6]  group 2 comment
+  pos[7]  group 3 income
+  pos[8]  group 3 expense
+  pos[9]  group 3 comment
 
-Closing balance section detected by pos[5] in account-name set:
-  pos[5]='Каспи pay'  → pos[6]=kaspi end-balance
-  pos[5]='Halyk bank' → pos[6]=halyk end-balance
-  pos[5]='Наличные'   → pos[6]=cash  end-balance
-  pos[5]='USD'        → pos[6]=usd   end-balance
+Account labels → DB account slug (`LABEL_TO_ACCOUNT`). The clinic's template
+changed over time: 2024 through 29.06.2025 used a "Каспи GOLD" sub-account
+(sometimes further split into "Каспи GOLD E"); a real "Halyk bank" account
+only appears starting 30.06.2025. Per the clinic owner, Kaspi GOLD (and GOLD
+E) functioned as a cash reserve, not a bank account — both map to `cash`,
+not `halyk`. Rows with a "gold e" comment mark a transfer *between* the
+merged sub-accounts, not new money, and are excluded so they aren't
+double-counted (see `_is_internal_transfer`).
+
+Closing balance section detected by pos[5] being a known label; pos[6] is
+the end-balance for that label's account.
 """
 
 import re
@@ -44,16 +59,15 @@ except ImportError:
 from apps.finance.models import DailyBalance, DailyReport, DailyTransaction
 
 # ── column layout ──────────────────────────────────────────────────────────────
-# Transaction rows (rows[5+]):  3 accounts × {income, expense, comment} columns
-# (account_slug, income_col, expense_col, comment_col)
-ACCOUNT_COLS = [
-    ("kaspi_pay", 1, 2, 3),
-    ("halyk",     4, 5, 6),
-    ("cash",      7, 8, 9),
-]
+# Transaction rows (rows[6+]):  3 account-groups × {income, expense, comment} columns.
+# Group *positions* are fixed; which account each group represents is read from
+# rows[5] at the income-column position via `_account_groups`.
+GROUP_COLS = [(1, 2, 3), (4, 5, 6), (7, 8, 9)]
 
-# Opening-balance row (rows[1]):  4 accounts laid out side-by-side
-# (account_slug, col)
+# Legacy fixed-position opening-balance columns — kept for
+# `fix_opening_balances.py`, which only ever ran against the (single-account-
+# per-bucket, values-at-rows[1]) 2025+ layout. New code uses
+# `_parse_opening_balances` instead, which is label-driven and merge-aware.
 OPENING_ACCOUNT_COLS = [
     ("kaspi_pay", 1),
     ("halyk",     2),
@@ -61,13 +75,22 @@ OPENING_ACCOUNT_COLS = [
     ("usd",       4),
 ]
 
-# pos[5] value → account slug for end-balance section
-BALANCE_LABEL = {
-    "каспи pay":  "kaspi_pay",
-    "halyk bank": "halyk",
-    "наличные":   "cash",
-    "usd":        "usd",
+# Excel account label (normalized) → canonical DB account slug.
+LABEL_TO_ACCOUNT = {
+    "каспи pay":    "kaspi_pay",
+    "halyk bank":   "halyk",
+    "каспи gold":   "cash",
+    "каспи gold e": "cash",
+    "наличные":     "cash",
 }
+
+# Labels that legitimately appear (opening/closing rows, or the totals row)
+# but aren't tracked as a DB account — used only to recognize/skip them.
+IGNORED_LABELS = {"usd", "итого", "-"}
+BALANCE_SECTION_LABELS = set(LABEL_TO_ACCOUNT) | IGNORED_LABELS
+
+# kept for backward compat with any external references to the old name
+BALANCE_LABEL = LABEL_TO_ACCOUNT
 
 # pos[1] string values that mark the start of the doctor-payroll section
 DOCTOR_MARKERS = {"врачи", "оплатили", "рентген", "проценты", "оплата"}
@@ -172,6 +195,68 @@ def is_range_sheet(title: str) -> bool:
     return get_first_date_of_range(title) is not None
 
 
+def _normalize_label(v) -> str | None:
+    return v.strip().lower() if isinstance(v, str) else None
+
+
+def _parse_opening_balances(rows) -> dict:
+    """
+    rows[1] and rows[2] together hold the day's opening balances: one row is
+    account-name labels, the other the matching numeric values. Which row is
+    which flips between file eras, so detect it per-sheet (majority string
+    count), rather than assuming a fixed position. Labels that map to the
+    same account slug (e.g. "Каспи GOLD" + "Наличные" → cash) are summed.
+    """
+    opening: dict[str, Decimal] = {}
+    if len(rows) < 3:
+        return opening
+
+    r1, r2 = rows[1], rows[2]
+    str_in_r1 = sum(1 for c in r1[1:9] if isinstance(c, str))
+    str_in_r2 = sum(1 for c in r2[1:9] if isinstance(c, str))
+    label_row, value_row = (r1, r2) if str_in_r1 > str_in_r2 else (r2, r1)
+
+    width = max(len(label_row), len(value_row))
+    for col in range(1, width):
+        label = _normalize_label(label_row[col] if col < len(label_row) else None)
+        value = to_dec(value_row[col] if col < len(value_row) else None)
+        if not label or value is None:
+            continue
+        account = LABEL_TO_ACCOUNT.get(label)
+        if account is None:
+            continue  # unrecognized or intentionally-ignored (e.g. USD)
+        opening[account] = opening.get(account, Decimal("0")) + value
+    return opening
+
+
+def _account_groups(rows):
+    """
+    rows[5] holds the 3 account-group labels at each group's income-column
+    position (pos[1], pos[4], pos[7]). Returns
+    [(account_slug_or_None, income_col, expense_col, comment_col), ...] so
+    that group 2 resolves to "cash" pre-30.06.2025 (Kaspi GOLD era) and to
+    "halyk" from 30.06.2025 onward (real Halyk bank), without hardcoding
+    either.
+    """
+    header = rows[5] if len(rows) > 5 else ()
+    groups = []
+    for inc_col, exp_col, cmt_col in GROUP_COLS:
+        label = _normalize_label(header[inc_col] if len(header) > inc_col else None)
+        account = LABEL_TO_ACCOUNT.get(label)
+        groups.append((account, inc_col, exp_col, cmt_col))
+    return groups
+
+
+def _is_internal_transfer(comment: str) -> bool:
+    """
+    A "gold e" mention marks a transfer between Kaspi GOLD and Kaspi GOLD E —
+    both merged into the same `cash` bucket, so it isn't new money and must
+    not be counted as income/expense (it would double-count against the
+    opening balance, which already includes both sub-accounts).
+    """
+    return "gold e" in comment.lower()
+
+
 def parse_sheet(ws) -> dict:
     """
     Parse one worksheet.  Returns:
@@ -188,24 +273,17 @@ def parse_sheet(ws) -> dict:
     rows = list(ws.iter_rows(values_only=True))
     result = {
         "date": parse_sheet_date(ws.title),
-        "opening": {},
+        "opening": _parse_opening_balances(rows),
         "closing": {},
         "transactions": [],
         "skipped_rows": 0,
     }
 
-    # ── opening balances (rows[1]) ─────────────────────────────────────────
-    # Layout: [1]=kaspi  [2]=halyk  [3]=cash  [4]=usd
-    if len(rows) > 1:
-        ob = rows[1]
-        for slug, col in OPENING_ACCOUNT_COLS:
-            v = to_dec(ob[col] if len(ob) > col else None)
-            if v is not None:
-                result["opening"][slug] = v
+    groups = _account_groups(rows)
 
-    # ── transaction rows (rows[5..]) ───────────────────────────────────────
+    # ── transaction rows (rows[6..]) ───────────────────────────────────────
     row_order = 0
-    for row in rows[5:]:
+    for row in rows[6:]:
         if not row or len(row) < 4:
             continue
 
@@ -218,22 +296,42 @@ def parse_sheet(ws) -> dict:
 
         # ── detect closing-balance section ────────────────────────────────
         if len(row) > 6 and isinstance(row[5], str):
-            key = row[5].strip().lower()
-            if key in BALANCE_LABEL:
-                v = to_dec(row[6] if len(row) > 6 else None)
-                if v is not None:
-                    result["closing"][BALANCE_LABEL[key]] = v
+            key = _normalize_label(row[5])
+            if key in BALANCE_SECTION_LABELS:
+                account = LABEL_TO_ACCOUNT.get(key)
+                if account is not None:
+                    v = to_dec(row[6] if len(row) > 6 else None)
+                    if v is not None:
+                        result["closing"][account] = result["closing"].get(account, Decimal("0")) + v
                 continue  # keep scanning for more balance rows
 
-        # ── skip non-numbered rows (summary, labels, empty) ───────────────
-        if not isinstance(row0, (int, float)):
-            continue
+        is_numbered = isinstance(row0, (int, float))
+
+        if not is_numbered:
+            # Distinguish the machine daily-totals row (which carries a
+            # computed net figure in >=2 of the 3 comment-position columns)
+            # from a genuine extra transaction that was appended without a
+            # serial number (a real amount + a text comment in exactly one
+            # group).
+            comment_slots = [row[j] if len(row) > j else None for j in (3, 6, 9)]
+            numeric_in_comment_slot = sum(1 for c in comment_slots if isinstance(c, (int, float)))
+            if numeric_in_comment_slot >= 2:
+                continue  # daily-totals row, not a transaction
+            has_string_comment = any(isinstance(c, str) and c.strip() for c in comment_slots)
+            if not has_string_comment:
+                continue  # blank filler row
 
         # ── parse transaction columns ─────────────────────────────────────
-        for account, inc_col, exp_col, cmt_col in ACCOUNT_COLS:
+        for account, inc_col, exp_col, cmt_col in groups:
+            if account is None:
+                continue  # unrecognized account label for this group
+
             comment = ""
             if len(row) > cmt_col and isinstance(row[cmt_col], str):
                 comment = row[cmt_col].strip()
+
+            if _is_internal_transfer(comment):
+                continue
 
             # income column
             inc = to_dec(row[inc_col] if len(row) > inc_col else None)

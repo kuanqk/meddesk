@@ -22,8 +22,11 @@ from apps.finance.models import (
     DailyTransaction,
     DoctorRevenue,
     PayrollCalculation,
+    RoomAppointment,
 )
 from apps.finance.services.balances import opening_for_date, propagate_balances_forward
+from apps.finance.services.categorize import categorize_income_transactions
+from apps.finance.services.patients import monthly_patient_stats
 from apps.finance.services.sync import FinanceSyncService
 
 from .serializers import (
@@ -95,17 +98,111 @@ def _doctor_revenue_bounds() -> tuple[date, date]:
 
 # ── expense keyword categories ─────────────────────────────────────────────────
 
+# Порядок значим: категории применяются по приоритету (см. FinanceExpensesView),
+# каждая следующая проверяется только на строках, не занятых предыдущими —
+# иначе транзакция вроде «на карту - ТАРГЕТ» задвоилась бы в Маркетинг И
+# Внутр.переводы. Займы/Налоги/Маркетинг идут раньше более общих Наркоз/
+# Материалы/Внутр.переводов, чтобы более специфичное совпадение побеждало.
+# «ИП JTA Shop / Айсулу» — клиника платит через её ИП и бухгалтеру ЗП (обычная
+# небольшая ежемесячная сумма ~36-44к), и (дважды) выводит через тот же ИП
+# крупную сумму на личные обязательства учредителя — те же две транзакции
+# исключены из «Зарплаты» ниже и явно перечислены в «Займы/возврат».
+_JTA_SHOP_LOAN_PKS = [7358, 5735]  # 2025-10-13 6 000 000 ; 2025-07-09 850 000
+
 EXPENSE_CATEGORIES = [
-    ("Зарплаты",   Q(comment__icontains="зп") | Q(comment__icontains="зарплат")),
-    ("Материалы",  Q(comment__icontains="матер") | Q(comment__icontains="dental") | Q(comment__icontains="стом")),
-    ("Аренда",     Q(comment__icontains="аренда") | Q(comment__icontains="мурзаб")),
-    ("Комиссии",   Q(comment__icontains="комисс")),
-    ("Наркоз",     Q(comment__icontains="наркоз") | Q(comment__icontains="калымбет")),
+    ("Зарплаты", (
+        Q(comment__icontains="зп") | Q(comment__icontains="зарплат") |
+        # «о/п» (оплата труда «по периодам»/за смены) и «аванс» — тот же
+        # ФОТ, просто заведён по имени/инициалам сотрудника, а не словом
+        # «зарплата» (часть сотрудников оформлена неофициально). Плюс
+        # конкретные повторяющиеся сотрудники/подрядчики, которых не
+        # поймать общим словом.
+        Q(comment__icontains="о/п") | Q(comment__icontains="аванс") |
+        Q(comment__icontains="маска") |
+        Q(comment__icontains="равиль") | Q(comment__icontains="мустафин а.е.") |
+        Q(comment__icontains="шарипбеков") | Q(comment__icontains="абешева") |
+        Q(comment__icontains="мейрамбекова") | Q(comment__icontains="куралай") |
+        Q(comment__icontains="индира а.") | Q(comment__icontains="ерлик") |
+        Q(comment__icontains="макпал") | Q(comment__icontains="нурайым") |
+        Q(comment__icontains="жаркынай") |
+        (Q(comment__icontains="jta shop") & ~Q(pk__in=_JTA_SHOP_LOAN_PKS))
+    )),
+    ("Аренда", (
+        Q(comment__icontains="аренда") | Q(comment__icontains="мурзаб") |
+        Q(comment__icontains="энергосбыт") | Q(comment__icontains="коммунал") |
+        Q(comment__icontains="электро") | Q(comment__icontains="водоканал")
+    )),
+    ("Комиссии", Q(comment__icontains="комисс")),
+    ("Займы/возврат", (
+        Q(comment__icontains="тимур") | Q(comment__icontains="timur") |
+        Q(comment__icontains="куаныш") | Q(comment__icontains="асыл") |
+        Q(comment__icontains="кредит") | Q(comment__icontains="долга") |
+        Q(comment__icontains="ломбард") |
+        Q(pk__in=_JTA_SHOP_LOAN_PKS)
+    )),
+    ("Налоги", (
+        Q(comment__icontains="опв") | Q(comment__icontains="ипн") |
+        Q(comment__icontains="осмс") | Q(comment__icontains="кпн") |
+        Q(comment__icontains="налог")
+    )),
+    ("Личное/учредителя", (
+        Q(comment__icontains="школа") | Q(comment__icontains="квартира")
+    )),
+    ("ПО/Подписки", (
+        Q(comment__icontains="crm") | Q(comment__icontains="wazzup") |
+        Q(comment__icontains="медпортал") | Q(comment__icontains="премиум")
+    )),
+    ("Маркетинг", (
+        Q(comment__icontains="таргет") | Q(comment__icontains="2гис") |
+        Q(comment__icontains="2gis") | Q(comment__icontains="реклам") |
+        Q(comment__icontains="фейсб") | Q(comment__icontains="facebook") |
+        Q(comment__icontains="instagram") | Q(comment__icontains="смм") |
+        Q(comment__icontains="контекстн") | Q(comment__icontains="маркетолог") |
+        Q(comment__icontains="тик-ток") | Q(comment__icontains="тикток") |
+        Q(comment__icontains="фотосесс") | Q(comment__icontains="вывеск") |
+        Q(comment__icontains="2rar")
+    )),
+    ("Наркоз", (
+        Q(comment__icontains="наркоз") | Q(comment__icontains="калымбет") |
+        Q(comment__icontains="нарк.аппарат") | Q(comment__icontains="medsyst") |
+        Q(comment__icontains="медсист") | Q(comment__icontains="анализ") |
+        Q(comment__icontains="saapharma") | Q(comment__icontains="дантролен") |
+        Q(comment__icontains="севофлуран") | Q(comment__icontains="севофлар")
+    )),
+    ("Материалы", (
+        Q(comment__icontains="матер") | Q(comment__icontains="dental") |
+        Q(comment__icontains="стом") | Q(comment__icontains="osstem") |
+        Q(comment__icontains="осстем") | Q(comment__icontains="nu smile") |
+        Q(comment__icontains="коронк") | Q(comment__icontains="имплант") |
+        Q(comment__icontains="омега мт") | Q(comment__icontains="dantalcom") |
+        Q(comment__icontains="классик дент") | Q(comment__icontains="izen") |
+        Q(comment__icontains="аптека") | Q(comment__icontains="multi dent") |
+        Q(comment__icontains="bi med") | Q(comment__icontains="studex") |
+        Q(comment__icontains="тоо луч")
+    )),
+    ("Внутренние переводы", (
+        Q(comment__icontains="на счет") | Q(comment__icontains="на карту") |
+        Q(comment__icontains="перевод на kaspi") | Q(comment__icontains="д.с. перевод") |
+        Q(comment__icontains="закинули")
+    )),
 ]
 
-_ALL_KNOWN_Q = Q()
-for _name, _q in EXPENSE_CATEGORIES:
-    _ALL_KNOWN_Q |= _q
+def _categorize_expenses(base_qs) -> list[tuple[str, Decimal]]:
+    """Разбивает expense-queryset по EXPENSE_CATEGORIES в порядке приоритета —
+    каждая транзакция попадает ровно в одну категорию (первую подошедшую),
+    так что сумма категорий + «Прочее» == общая сумма без задвоений.
+    """
+    claimed = Q(pk__in=[])  # пусто; накапливает уже классифицированные pk
+    results = []
+    for name, q_filter in EXPENSE_CATEGORIES:
+        bucket = base_qs.filter(q_filter).exclude(claimed)
+        total = bucket.aggregate(t=Sum("amount"))["t"] or Decimal("0")
+        results.append((name, total))
+        claimed |= q_filter
+
+    other_total = base_qs.exclude(claimed).aggregate(t=Sum("amount"))["t"] or Decimal("0")
+    results.append(("Прочее", other_total))
+    return results
 
 
 # ── views ──────────────────────────────────────────────────────────────────────
@@ -129,6 +226,7 @@ class FinanceSummaryView(APIView):
             qs = (
                 DailyTransaction.objects
                 .filter(direction=direction, report__date__range=[date_from, date_to])
+                .exclude(direction="income", category__type__in=["loan", "internal"])
                 .annotate(month=TruncMonth("report__date"))
                 .values("month")
                 .annotate(total=Sum("amount"))
@@ -197,6 +295,7 @@ class FinanceDailyView(APIView):
             qs = (
                 DailyTransaction.objects
                 .filter(direction=direction, report__date__range=[date_from, date_to])
+                .exclude(direction="income", category__type__in=["loan", "internal"])
                 .values("report__date")
                 .annotate(total=Sum("amount"))
             )
@@ -258,14 +357,7 @@ class FinanceExpensesView(APIView):
         )
         grand_total = base_qs.aggregate(t=Sum("amount"))["t"] or Decimal("0")
 
-        results = []
-        for name, q_filter in EXPENSE_CATEGORIES:
-            total = base_qs.filter(q_filter).aggregate(t=Sum("amount"))["t"] or Decimal("0")
-            results.append((name, total))
-
-        # Прочее = not matching any category
-        other_total = base_qs.exclude(_ALL_KNOWN_Q).aggregate(t=Sum("amount"))["t"] or Decimal("0")
-        results.append(("Прочее", other_total))
+        results = _categorize_expenses(base_qs)
 
         data = [
             {
@@ -278,6 +370,44 @@ class FinanceExpensesView(APIView):
 
         serializer = ExpenseCategorySerializer(data, many=True)
         return Response(serializer.data)
+
+
+class FinanceExpensesMonthlyView(APIView):
+    """GET /api/v1/finance/expenses/monthly/?from=YYYY-MM&to=YYYY-MM
+
+    Расходы по категориям (см. EXPENSE_CATEGORIES), с разбивкой по месяцам —
+    для помесячной таблицы на вкладке «Аналитика».
+    """
+
+    permission_classes = [require_tab("finance")]
+
+    def get(self, request):
+        qp = request.query_params
+        default_from, default_to = _all_data_bounds()
+        try:
+            date_from = _parse_month(qp["from"]).replace(day=1) if qp.get("from") else default_from
+            date_to = _month_end(_parse_month(qp["to"])) if qp.get("to") else default_to
+        except ValueError:
+            return Response({"error": "Use YYYY-MM format"}, status=400)
+
+        base_qs = DailyTransaction.objects.filter(
+            direction="expense",
+            report__date__range=[date_from, date_to],
+        )
+
+        results = []
+        for month_start in _iter_months(date_from, date_to):
+            month_end = _month_end(month_start)
+            month_qs = base_qs.filter(report__date__range=[month_start, month_end])
+            for category, total in _categorize_expenses(month_qs):
+                if total:
+                    results.append({
+                        "month": month_start.strftime("%Y-%m"),
+                        "category": category,
+                        "amount": f"{total:.2f}",
+                    })
+
+        return Response(results)
 
 
 class FinanceBalancesView(APIView):
@@ -373,6 +503,176 @@ class DoctorsRevenueView(APIView):
                 "kpi_threshold": f"{(r['doctor__kpi_threshold'] or Decimal('0')):.2f}",
             })
 
+        return Response(results)
+
+
+class DoctorsRevenueMonthlyView(APIView):
+    """GET /api/v1/finance/doctors-revenue/monthly/?from=YYYY-MM-DD&to=YYYY-MM-DD
+
+    Помесячная выручка по каждому врачу — сырые строки (месяц × врач), без
+    свёртки в топ-N; агрегацию и раскладку на графике/таблице делает клиент
+    (как на вкладке «Врачи», но с разрезом по месяцам).
+    """
+
+    permission_classes = [require_tab("finance")]
+
+    def get(self, request):
+        qp = request.query_params
+        default_from, default_to = _doctor_revenue_bounds()
+        try:
+            date_from = _parse_date(qp["from"]) if qp.get("from") else default_from
+            date_to = _parse_date(qp["to"]) if qp.get("to") else default_to
+        except ValueError:
+            return Response({"error": "Use YYYY-MM-DD format"}, status=400)
+
+        rows = (
+            DoctorRevenue.objects
+            .filter(date__range=[date_from, date_to])
+            .annotate(month=TruncMonth("date"))
+            .values("month", "doctor", "doctor__name", "doctor__role")
+            .annotate(
+                revenue=Sum("revenue"),
+                patients=Sum("patients_count"),
+                days_worked=Count("date", distinct=True),
+            )
+            .order_by("month", "-revenue")
+        )
+
+        results = [
+            {
+                "month": r["month"].strftime("%Y-%m"),
+                "doctor_id": r["doctor"],
+                "doctor_name": r["doctor__name"],
+                "role": r["doctor__role"],
+                "revenue": f"{(r['revenue'] or Decimal('0')):.2f}",
+                "patients": r["patients"] or 0,
+                "days_worked": r["days_worked"] or 0,
+            }
+            for r in rows
+        ]
+        return Response(results)
+
+
+class PatientsMonthlyView(APIView):
+    """GET /api/v1/finance/patients/monthly/?from=YYYY-MM-DD&to=YYYY-MM-DD
+
+    Помесячная аналитика по пациентам: всего/новых/повторных, сколько
+    пришло на консультацию и осталось на севоран (в пределах 60 дней после
+    консультации), сколько повторных пациентов оплатили визит.
+    """
+
+    permission_classes = [require_tab("finance")]
+
+    def get(self, request):
+        qp = request.query_params
+        try:
+            date_from = _parse_date(qp["from"]) if qp.get("from") else None
+            date_to = _parse_date(qp["to"]) if qp.get("to") else None
+        except ValueError:
+            return Response({"error": "Use YYYY-MM-DD format"}, status=400)
+
+        results = monthly_patient_stats(date_from, date_to)
+        return Response(results)
+
+
+# ── Room occupancy (загруженность кресел) ───────────────────────────────────────
+
+def _room_occupancy_bounds() -> tuple[date, date]:
+    """Границы всей истории RoomAppointment, день-в-день.
+
+    Если данных нет — текущий день. Используется в режиме «Всё» на вкладке
+    «Кресла», когда from/to не заданы.
+    """
+    b = RoomAppointment.objects.aggregate(mn=Min("date"), mx=Max("date"))
+    if b["mn"]:
+        return b["mn"], b["mx"]
+    today = date.today()
+    return today, today
+
+
+class RoomOccupancyMonthlyView(APIView):
+    """GET /api/v1/finance/room-occupancy/monthly/?from=YYYY-MM-DD&to=YYYY-MM-DD
+
+    Помесячная загруженность кабинетов (кресел) — сырые строки
+    (месяц × кабинет): количество записей и суммарная бронь в минутах.
+    Источник — MacDent zapis/find (см. RoomAppointment / services/occupancy.py).
+    """
+
+    permission_classes = [require_tab("finance")]
+
+    def get(self, request):
+        qp = request.query_params
+        default_from, default_to = _room_occupancy_bounds()
+        try:
+            date_from = _parse_date(qp["from"]) if qp.get("from") else default_from
+            date_to = _parse_date(qp["to"]) if qp.get("to") else default_to
+        except ValueError:
+            return Response({"error": "Use YYYY-MM-DD format"}, status=400)
+
+        rows = (
+            RoomAppointment.objects
+            .filter(date__range=[date_from, date_to])
+            .annotate(month=TruncMonth("date"))
+            .values("month", "cabinet")
+            .annotate(
+                appointments=Count("id"),
+                minutes=Sum("duration_minutes"),
+            )
+            .order_by("month", "-minutes")
+        )
+
+        results = [
+            {
+                "month": r["month"].strftime("%Y-%m"),
+                "cabinet": r["cabinet"],
+                "appointments": r["appointments"],
+                "minutes": r["minutes"] or 0,
+            }
+            for r in rows
+        ]
+        return Response(results)
+
+
+class RoomOccupancyDailyView(APIView):
+    """GET /api/v1/finance/room-occupancy/daily/?month=YYYY-MM
+
+    Дневная загруженность кабинетов за один месяц — для drill-down с
+    месячного графика на вкладке «Кресла» вниз до дней.
+    """
+
+    permission_classes = [require_tab("finance")]
+
+    def get(self, request):
+        qp = request.query_params
+        month = qp.get("month")
+        if not month:
+            return Response({"error": "month is required (YYYY-MM)"}, status=400)
+        try:
+            month_start = _parse_month(month)
+        except ValueError:
+            return Response({"error": "Use YYYY-MM format"}, status=400)
+        month_end = _month_end(month_start)
+
+        rows = (
+            RoomAppointment.objects
+            .filter(date__range=[month_start, month_end])
+            .values("date", "cabinet")
+            .annotate(
+                appointments=Count("id"),
+                minutes=Sum("duration_minutes"),
+            )
+            .order_by("date", "-minutes")
+        )
+
+        results = [
+            {
+                "date": r["date"].isoformat(),
+                "cabinet": r["cabinet"],
+                "appointments": r["appointments"],
+                "minutes": r["minutes"] or 0,
+            }
+            for r in rows
+        ]
         return Response(results)
 
 
@@ -505,6 +805,7 @@ class DailyReportView(APIView):
                 for i, tx in enumerate(data["transactions"])
             ]
             DailyTransaction.objects.bulk_create(tx_objs)
+            categorize_income_transactions(report.transactions.all())
 
             # Server derives balance_start from the previous day's balance_end
             # (the cascade chain). The client's opening_balances are IGNORED for
@@ -799,6 +1100,7 @@ class IncomeExportView(APIView):
             qs = (
                 DailyTransaction.objects
                 .filter(direction=direction, report__date__range=[date_from, date_to])
+                .exclude(direction="income", category__type__in=["loan", "internal"])
                 .annotate(month=TruncMonth("report__date"))
                 .values("month")
                 .annotate(total=Sum("amount"))
@@ -1016,6 +1318,9 @@ class ExcelImportView(APIView):
                 imported.append(str(stats["date"]))
                 tx_total += stats["tx_saved"]
         wb.close()
+
+        if not dry_run:
+            categorize_income_transactions()
 
         imported_dates = sorted(imported)
         return Response({
