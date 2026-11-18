@@ -42,15 +42,20 @@ ssh -N -L 8000:127.0.0.1:8001 hoster
 # then open http://localhost:8000/admin/
 ```
 
-## Rollback to Docker (only while the old containers still exist)
+## Backups and restore
+
+Docker was removed from the server on 2026-11-18 – there is no container
+rollback any more. Restore means: a database dump plus the code from git.
 
 ```bash
+# take a dump (do this before risky changes)
+sudo -u postgres pg_dump -Fc clinic_db > /root/clinic_db_$(date +%F).dump
+
+# restore into a fresh database
 systemctl stop meddesk-web meddesk-sync.timer
-cp /root/nginx-backup-2026-11-18/{desk.danadent.kz,myapp} /etc/nginx/sites-available/
-rm /etc/nginx/sites-enabled/meddesk-admin && nginx -t && systemctl reload nginx
-systemctl start docker && docker start meddesk-db-1 meddesk-redis-1 meddesk-backend-1 \
-  meddesk-celery_worker-1 meddesk-celery_beat-1 meddesk-frontend-1 meddesk-nginx-1
+sudo -u postgres dropdb clinic_db && sudo -u postgres createdb -O clinic_user clinic_db
+sudo -u postgres pg_restore --no-owner --role=clinic_user -d clinic_db < /root/<dump>
+systemctl start meddesk-web meddesk-sync.timer
 ```
 
-Data written after the cutover lives only in Postgres 16 – dump it and restore
-into the container before rolling back. Pre-cutover dump: `/root/meddesk-cutover-2026-11-18.dump`.
+Pre-cutover dump (Postgres 15, 2026-11-18): `/root/meddesk-cutover-2026-11-18.dump`.
