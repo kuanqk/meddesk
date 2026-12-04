@@ -37,10 +37,23 @@ def classify_uslugi(uslugi: list) -> tuple[bool, bool]:
     return is_consultation, is_sevoran
 
 
-def sync_patient_visits(date_from: date, date_to: date) -> int:
-    """Тянет платежи MacDent за период и сохраняет/обновляет PatientVisit."""
-    client = MacDentClient()
-    payments = client.get_payments(date_from.isoformat(), date_to.isoformat())
+def sync_patient_visits(
+    date_from: date,
+    date_to: date,
+    payments: list | None = None,
+    complete: bool = False,
+) -> int:
+    """Тянет платежи MacDent за период и сохраняет/обновляет PatientVisit.
+
+    payments/complete – уже полученный список платежей за этот период и флаг
+    его полноты (чтобы sync_period не ходил в API второй раз). Если список
+    полный, визиты периода, которых больше нет в MacDent (платёж удалён),
+    удаляются.
+    """
+    if payments is None:
+        client = MacDentClient()
+        payments = client.get_payments(date_from.isoformat(), date_to.isoformat())
+        complete = client.last_fetch_complete is True
 
     staff_by_macdent_id: dict[str, StaffMember] = {}
     for staff in StaffMember.objects.all():
@@ -81,6 +94,19 @@ def sync_patient_visits(date_from: date, date_to: date) -> int:
             },
         )
         saved += 1
+
+    # Пустой список при "полной" выгрузке тоже не повод чистить период:
+    # надёжнее оставить строки, чем стереть дни из-за странного ответа API.
+    if complete and payments:
+        seen = {int(p["id"]) for p in payments if p.get("id")}
+        deleted, _ = (
+            PatientVisit.objects
+            .filter(date__range=[date_from, date_to])
+            .exclude(macdent_payment_id__in=seen)
+            .delete()
+        )
+        if deleted:
+            logger.info("PatientVisit sync %s–%s: %d deleted in MacDent, removed", date_from, date_to, deleted)
 
     logger.info("PatientVisit sync %s–%s: %d records saved", date_from, date_to, saved)
     return saved

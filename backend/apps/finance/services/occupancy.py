@@ -34,11 +34,13 @@ def _parse_time(s: str) -> time | None:
     return None
 
 
-def sync_room_appointments(date_from: date, date_to: date) -> int:
+def sync_room_appointments(date_from: date, date_to: date, client: MacDentClient | None = None) -> int:
     """Тянет записи MacDent (zapis/find) за период и сохраняет/обновляет
-    RoomAppointment."""
-    client = MacDentClient()
-    appointments = client.get_appointments(date_from.isoformat(), date_to.isoformat())
+    RoomAppointment. Если выгрузка полная, записи периода, которых больше нет
+    в MacDent (удалены или потеряли кабинет/время), удаляются."""
+    client = client or MacDentClient()
+    appointments = list(client.get_appointments(date_from.isoformat(), date_to.isoformat()))
+    complete = client.last_fetch_complete is True
 
     staff_by_macdent_id: dict[str, StaffMember] = {}
     for staff in StaffMember.objects.all():
@@ -48,6 +50,7 @@ def sync_room_appointments(date_from: date, date_to: date) -> int:
             staff_by_macdent_id[str(alias)] = staff
 
     saved = 0
+    kept_ids: set[int] = set()
     for a in appointments:
         macdent_id = a.get("id")
         cabinet = (a.get("cabinet") or "").strip()
@@ -89,7 +92,18 @@ def sync_room_appointments(date_from: date, date_to: date) -> int:
                 "status": a.get("status") or 0,
             },
         )
+        kept_ids.add(int(macdent_id))
         saved += 1
+
+    if complete and appointments:
+        deleted, _ = (
+            RoomAppointment.objects
+            .filter(date__range=[date_from, date_to])
+            .exclude(macdent_id__in=kept_ids)
+            .delete()
+        )
+        if deleted:
+            logger.info("RoomAppointment sync %s–%s: %d gone from MacDent, removed", date_from, date_to, deleted)
 
     logger.info("RoomAppointment sync %s–%s: %d records saved", date_from, date_to, saved)
     return saved

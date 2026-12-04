@@ -1,5 +1,5 @@
 [Unit]
-Description=meddesk: sync today's data from MacDent
+Description=meddesk: sync the last 7 days from MacDent (self-heals missed days and late edits)
 After=network-online.target postgresql@16-main.service
 
 [Service]
@@ -8,7 +8,7 @@ User=meddesk
 WorkingDirectory=/opt/meddesk/backend
 EnvironmentFile=/etc/meddesk/meddesk.env
 Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 TZ=Asia/Almaty
-ExecStart=/opt/meddesk/backend/.venv/bin/python manage.py sync_macdent
+ExecStart=/opt/meddesk/backend/.venv/bin/python manage.py sync_macdent --days 7
 TimeoutStartSec=15min
 NoNewPrivileges=yes
 PrivateTmp=yes

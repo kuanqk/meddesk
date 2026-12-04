@@ -1,6 +1,6 @@
 import calendar
 import logging
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from django.db.models import Sum
@@ -27,6 +27,17 @@ class FinanceSyncService:
         today = date.today()
         return self.sync_period(today, today)
 
+    def sync_recent(self, days: int) -> int:
+        """Скользящее окно: последние `days` дней, включая сегодня.
+
+        Синк только за сегодня не догоняет пропущенные дни (сервер лежал,
+        синк падал) и правки задним числом – оплату, внесённую на следующий
+        день, или статус записи, сменённый после приёма. Окно в несколько
+        дней каждый час перечитывает недавнее прошлое и само чинит такие дыры.
+        """
+        today = date.today()
+        return self.sync_period(today - timedelta(days=days - 1), today)
+
     def sync_period(self, date_from: date, date_to: date) -> int:
         log = MacDentSync.objects.create(
             period_from=date_from,
@@ -38,9 +49,12 @@ class FinanceSyncService:
                 date_from.isoformat(),
                 date_to.isoformat(),
             )
-            saved = self._save_revenues(payments)
-            sync_patient_visits(date_from, date_to)
-            sync_room_appointments(date_from, date_to)
+            complete = self.client.last_fetch_complete is True
+            saved = self._save_revenues(
+                payments, date_from, date_to, prune=complete and bool(payments),
+            )
+            sync_patient_visits(date_from, date_to, payments=payments, complete=complete)
+            sync_room_appointments(date_from, date_to, client=self.client)
 
             log.status = "success"
             log.records_saved = saved
@@ -55,12 +69,22 @@ class FinanceSyncService:
             logger.error("MacDent sync failed: %s", e)
             raise
 
-    def _save_revenues(self, payments: list) -> int:
+    def _save_revenues(
+        self,
+        payments: list,
+        date_from: date | None = None,
+        date_to: date | None = None,
+        prune: bool = False,
+    ) -> int:
         """Агрегирует платежи MacDent по (врач, дата) и сохраняет суммы.
 
         Один врач может иметь несколько платежей за день — их нужно
         просуммировать в одну строку DoctorRevenue, а не перезаписывать.
         Ручные/Excel-строки не трогаем (их выручка из другого источника).
+
+        prune=True (список платежей за [date_from; date_to] полный): строки
+        macdent за период, у которых в MacDent больше нет ни одного платежа,
+        обнуляются. Не удаляются – в строке могут быть часы, введённые руками.
         """
         from datetime import datetime
 
@@ -133,6 +157,25 @@ class FinanceSyncService:
                 },
             )
             saved += 1
+
+        # ── Pass 3: платежи удалены в MacDent – обнуляем строку дня ──────────
+        if prune and date_from and date_to:
+            stale = (
+                DoctorRevenue.objects
+                .filter(date__range=[date_from, date_to], source="macdent")
+                .exclude(revenue=0, patients_count=0)
+            )
+            for row in stale:
+                if (row.doctor_id, row.date) in groups:
+                    continue
+                logger.info(
+                    "no MacDent payments left for doctor %s on %s, zeroing revenue %s",
+                    row.doctor_id, row.date, row.revenue,
+                )
+                row.revenue = Decimal("0")
+                row.patients_count = 0
+                row.raw_data = []
+                row.save(update_fields=["revenue", "patients_count", "raw_data"])
         return saved
 
     # ── Расчёт ФОТ ─────────────────────────────────────────────────────────

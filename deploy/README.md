@@ -11,7 +11,7 @@ you change the server.
 |---|---|---|
 | Postgres 16 (PGDG) | `postgresql@16-main`, localhost only, db `clinic_db`, role `clinic_user` | tuning: `/etc/postgresql/16/main/conf.d/meddesk.conf` ← `deploy/postgres/meddesk.conf` |
 | Django (gunicorn, 2 workers) | `meddesk-web.service`, user `meddesk`, socket `/run/meddesk/gunicorn.sock` | `/etc/systemd/system/` ← `deploy/systemd/` |
-| MacDent sync (was celery beat + worker + Redis) | `meddesk-sync.timer` → `meddesk-sync.service` hourly, runs `manage.py sync_macdent` with `TZ=Asia/Almaty` | same |
+| MacDent sync (was celery beat + worker + Redis) | `meddesk-sync.timer` → `meddesk-sync.service` hourly, runs `manage.py sync_macdent --days 7` (rolling 7-day window, self-heals missed hours and late edits) with `TZ=Asia/Almaty`. After changing a unit in `deploy/systemd/`: `cp deploy/systemd/meddesk-sync.* /etc/systemd/system/ && systemctl daemon-reload` – `update.sh` does not copy units | same |
 | Frontend | built `dist/`, served by system nginx | `/var/www/meddesk/dist` |
 | Static (admin) | `collectstatic` | `/opt/meddesk/backend/staticfiles` |
 | nginx | `desk.danadent.kz` (HTTPS, app + `/api/`), `myapp` (bare IP, same app), `meddesk-admin` (127.0.0.1:8001 only) | `/etc/nginx/sites-available/` ← `deploy/nginx/` |

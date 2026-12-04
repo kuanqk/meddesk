@@ -15,6 +15,10 @@ class MacDentClient:
         # access_token is the full string including the filial prefix, e.g. "1196:1:xxx"
         self.token = settings.MACDENT_API_TOKEN
         self.filial_id = settings.MACDENT_FILIAL_ID
+        # Дошла ли последняя get_payments/get_appointments до конца периода.
+        # _post при ошибке молча отдаёт {}, и список обрывается на середине –
+        # по такому неполному списку нельзя удалять строки из базы.
+        self.last_fetch_complete = False
 
     def _post(self, group: str, method: str, params: dict = None) -> dict:
         url = f"{MACDENT_BASE}/{group}/{method}"
@@ -85,12 +89,14 @@ class MacDentClient:
 
         results: list = []
         page = 1
+        complete = False
         while True:
             data = self._post("payment", "find", {"page": page})
             if not data:
-                break
+                break  # ошибка запроса – список неполный
             items = data.get("pays", data.get("data", []))
             if not items:
+                complete = True
                 break
 
             page_min = None
@@ -107,10 +113,14 @@ class MacDentClient:
             # Страницы по убыванию даты: если самая ранняя дата страницы уже
             # раньше начала периода — дальше только старее, выходим.
             if page_min is not None and page_min < d_from:
+                complete = True
                 break
             if page >= max_page:
+                complete = True
                 break
             page += 1
+
+        self.last_fetch_complete = complete
 
         logger.info(
             "MacDent get_payments %s..%s: %d платежей (просмотрено %d стр.)",
@@ -145,12 +155,14 @@ class MacDentClient:
 
         results: list = []
         page = 1
+        complete = False
         while True:
             data = self._post("zapis", "find", {"page": page})
             if not data:
-                break
+                break  # ошибка запроса – список неполный
             items = data.get("zapisi", data.get("data", []))
             if not items:
+                complete = True
                 break
 
             page_min = None
@@ -165,10 +177,14 @@ class MacDentClient:
 
             max_page = int(data.get("maxPage", 1) or 1)
             if page_min is not None and page_min < d_from:
+                complete = True
                 break
             if page >= max_page:
+                complete = True
                 break
             page += 1
+
+        self.last_fetch_complete = complete
 
         logger.info(
             "MacDent get_appointments %s..%s: %d записей (просмотрено %d стр.)",

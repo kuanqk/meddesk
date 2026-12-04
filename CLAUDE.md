@@ -19,7 +19,7 @@
 | Стили | Tailwind CSS | 3.x |
 | Авторизация | Django allauth + DRF JWT | — |
 | Деплой | systemd (gunicorn) + системный nginx, без Docker – `deploy/README.md`, `update.sh` | с 18.11.2026 |
-| Фоновые задачи | systemd-таймер `meddesk-sync` раз в час → `manage.py sync_macdent` (celery и Redis в проде не используются) | — |
+| Фоновые задачи | systemd-таймер `meddesk-sync` раз в час → `manage.py sync_macdent --days 7` – скользящее окно 7 дней: догоняет пропущенные дни и правки задним числом, удаляет из окна то, что удалено в MacDent (только при полной выгрузке) (celery и Redis в проде не используются) | — |
 | Контейнеры | Docker + docker-compose – только локальная разработка | — |
 | Хостинг | VPS (существующий хостинг владельца) | — |
 

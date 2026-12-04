@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from django.core.management.base import BaseCommand, CommandError
 
@@ -24,8 +24,29 @@ class Command(BaseCommand):
             metavar="YYYY-MM-DD",
             help="Конец периода (по умолчанию: сегодня)",
         )
+        parser.add_argument(
+            "--days",
+            type=int,
+            metavar="N",
+            help="Скользящее окно: последние N дней, включая сегодня "
+                 "(вместо --from/--to; так работает ежечасный таймер)",
+        )
 
     def handle(self, *args, **options):
+        days = options.get("days")
+        if days is not None:
+            if days < 1:
+                raise CommandError("--days должно быть не меньше 1")
+            date_to = date.today()
+            date_from = date_to - timedelta(days=days - 1)
+            self.stdout.write(f"Синхронизация MacDent: {date_from} — {date_to} ({days} дн.)")
+            try:
+                saved = FinanceSyncService().sync_recent(days)
+            except Exception as e:
+                raise CommandError(f"Синхронизация завершилась с ошибкой: {e}")
+            self.stdout.write(self.style.SUCCESS(f"Готово. Сохранено записей: {saved}"))
+            return
+
         try:
             date_from = datetime.strptime(options["date_from"], "%Y-%m-%d").date()
             date_to = datetime.strptime(options["date_to"], "%Y-%m-%d").date()
